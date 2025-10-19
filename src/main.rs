@@ -1,263 +1,145 @@
 use s_backup::{
-    calc_hash_mmap_rayon,
-    config::{read_config, Backup},
-    init_tracing,
-    s3::init_s3,
-    Args, Commands, CpsdFileName,
+    Args, Commands, config::parse_config, error::BackupError, init_tracing, rclone::rclone_process,
+    utils::graceful_shutdown,
 };
 
-use anyhow::{anyhow, Result};
+use chrono::Utc;
 use clap::Parser;
-use humansize::{FormatSize, DECIMAL};
-use opendal::Operator;
-use std::{os::linux::fs::MetadataExt, path::Path, process::Stdio};
-use tempfile::TempDir;
-use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::Command,
-    signal,
-    task::spawn_blocking,
-};
+use cron::Schedule;
+use std::{path::Path, str::FromStr, time::Duration};
+use tokio::{task::JoinSet, time::sleep};
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info};
 
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn main() -> Result<(), BackupError> {
     init_tracing();
 
     let args = Args::parse();
-
     match &args.command {
-        Commands::Run { config } => {
-            run(config).await?;
-            graceful_shutdown().await;
+        Commands::Run {
+            config,
+            rclone_config,
+        } => {
+            run(config, rclone_config.as_ref()).await?;
         }
         Commands::Test { config } => test(config).await?,
     }
-
     Ok(())
 }
 
-async fn run(config_path: &str) -> Result<()> {
-    let config = read_config(config_path).await.map_err(|e| {
-        tracing::error!("read config failed at `{}`: {}", config_path, e);
-        e
-    })?;
-
-    let s3_op = init_s3(&config.s3).await?;
-
-    for b in &config.backup {
-        let b_clone = b.clone();
-        let s3_op_clone = s3_op.clone();
-        let _handle = tokio::spawn(async move {
-            period_backup(&b_clone, &s3_op_clone).await.unwrap();
-        });
-    }
-
-    Ok(())
-}
-
-async fn test(config_path: &str) -> Result<()> {
-    // check config file syntax
-    let config = read_config(config_path).await.map_err(|e| {
-        tracing::error!("❌ read config failed at `{}`: {}", config_path, e);
-        e
-    })?;
-    tracing::info!("✅ config file syntax is ok");
-
-    // check s3 instance
-    let s3_op = init_s3(&config.s3).await?;
-    s3_op.check().await.map_err(|e| {
-        tracing::error!("❌ connect to s3 service failed: {}", e);
-        e
-    })?;
-    tracing::info!("✅ connect to s3 service successfully");
-
-    Ok(())
-}
-
-async fn period_backup(b: &Backup, s3_oprator: &Operator) -> Result<()> {
-    loop {
-        let _ = backup(b, s3_oprator).await.map_err(|e| {
-            tracing::error!("backup failed: {}", e);
-            e
-        });
-
-        let next_run_date = chrono::Utc::now() + chrono::Duration::seconds(b.interval as i64);
-        tracing::info!(
-            "[{}] The next backup will be run at {}",
-            b.name,
-            next_run_date.to_rfc2822()
+async fn run<P>(config_path: P, rclone_config_path: Option<P>) -> Result<(), BackupError>
+where
+    P: AsRef<Path>,
+{
+    // parse config
+    let jobs = parse_config(&config_path).await.inspect_err(|_e| {
+        error!(
+            "read config failed at `{}`",
+            &config_path.as_ref().display()
         );
-
-        tokio::time::sleep(std::time::Duration::from_secs(b.interval as u64)).await
-    }
-}
-
-async fn backup(b: &Backup, s3_oprator: &Operator) -> Result<()> {
-    tracing::info!("[{}] Start backup", b.name);
-
-    let entries = s3_oprator.list("/").await.map_err(|e| {
-        tracing::error!("connect to s3 failed: {}", e);
-        e
     })?;
 
-    let backup_source = Path::new(&b.path);
+    let mut task_set = JoinSet::new();
+    let cancel_token = CancellationToken::new();
+    let rclone_config_path = rclone_config_path.map(|p| p.as_ref().to_path_buf());
 
-    let temp_dir = TempDir::new()?;
+    for job in jobs {
+        let cancel_token_1 = cancel_token.clone();
+        let cancel_token_2 = cancel_token.clone();
+        let rclone_config_path = rclone_config_path.clone();
 
-    let temp_dest = temp_dir.path().join("cpsd_tmp.tar.zst");
+        task_set.spawn(async move {
+            info!(
+                "Starting job: `{}`, with cron expression `{}`",
+                &job.name, &job.cron
+            );
 
-    // Compress with subprocess
-    let mut cmd = Command::new("tar");
+            let schedule = Schedule::from_str(&job.cron).unwrap();
+            let queue_schedule = schedule.upcoming_owned(Utc);
+            for next in queue_schedule {
+                let duration_to_wait = next.signed_duration_since(Utc::now());
+                if duration_to_wait.num_seconds() < 0 {
+                    continue;
+                }
+                info!(
+                    "[{}] -> Next run: {}, {}s to wait",
+                    &job.name,
+                    next,
+                    duration_to_wait.num_seconds()
+                );
+                tokio::select! {
+                    _ = cancel_token_1.cancelled() => {
+                        break;
+                    },
+                    _ = sleep(Duration::from_secs(duration_to_wait.num_seconds() as u64)) => {},
+                }
 
-    let mut args = vec![
-        "--zstd".to_string(),
-        "-cf".to_string(),
-        temp_dest
-            .to_str()
-            .ok_or(anyhow!("failed to convert path to string"))?
-            .to_string(),
-    ];
-    args.extend(b.exclude.iter().map(|e| format!("--exclude={}", e)));
-    args.push("-C".to_string());
-    args.push(
-        backup_source
-            .to_str()
-            .ok_or(anyhow!("failed to convert path to string"))?
-            .to_string(),
-    );
-    args.push(".".to_string());
+                for dst in &job.dsts {
+                    let mut args = Vec::new();
+                    args.push("sync".to_string());
 
-    cmd.args(args).kill_on_drop(true);
+                    if cfg!(debug_assertions) {
+                        args.extend(
+                            ["-v", "--dry-run", "--config", "./tests/rclone.conf"]
+                                .iter()
+                                .map(|s| s.to_string()),
+                        );
+                    } else if let Some(rclone_config_path) = rclone_config_path.clone() {
+                        args.extend(
+                            ["--config", &rclone_config_path.to_string_lossy()]
+                                .iter()
+                                .map(|s| s.to_string()),
+                        );
+                    }
 
-    cmd.stdin(Stdio::piped());
-    cmd.stdout(Stdio::null());
-    cmd.stderr(Stdio::piped());
+                    args.extend(job.global_options.clone());
+                    args.push(job.src.clone());
+                    args.push(dst.to_owned());
+                    args.extend(job.filter_options.clone());
 
-    let mut child = cmd.spawn().expect("failed to spawn command");
-    let stderr = child.stderr.take().expect("failed to get child's stderr");
-    let mut stderr_reader = BufReader::new(stderr).lines();
-    while let Some(line) = stderr_reader.next_line().await? {
-        tracing::warn!("{}", line);
+                    info!("[{}] -> Running, sync to {:?}", &job.name, dst);
+
+                    if rclone_process(&args, cancel_token_2.clone()).await.is_err() {
+                        continue;
+                    };
+                }
+
+                // wait 1 second before next schedule, to avoid scheduling issues
+                sleep(Duration::from_secs(1)).await;
+            }
+        });
     }
 
-    let exit_code = child
-        .wait()
-        .await?
-        .code()
-        .ok_or(anyhow!("tar is terminated by signal"))
-        .map_err(|e| {
-            tracing::error!("failed to get exit code: {}", e);
-            e
-        })?;
+    // Handle graceful shutdown
+    task_set.spawn(async move {
+        graceful_shutdown().await;
+        cancel_token.cancel();
+        info!("shutdown signal received, waiting for tasks to finish...");
+    });
 
-    match exit_code {
-        // ignore exitcode 1, to fix `tar: file changed as we read it`
-        0 | 1 => {}
-        _ => return Err(anyhow!("failed to compress")),
-    }
-
-    // Calculate blake3 hash
-    let temp_dest_clone = temp_dest.clone();
-    let calc_hash_task = spawn_blocking(move || calc_hash_mmap_rayon(temp_dest_clone).unwrap());
-    let hash = calc_hash_task.await.map_err(|e| {
-        tracing::error!("failed to calc hash: {}", e);
-        e
-    })?;
-
-    tracing::debug!("compressed file hash: {}", hash.to_hex());
-
-    // rename
-    let cpsd_f = CpsdFileName {
-        name: b.name.clone(),
-        hash: hash.to_hex()[57..].to_string(),
-        ..Default::default()
-    };
-
-    let backup_dest = temp_dir.path().join(cpsd_f.to_filename());
-
-    tokio::fs::rename(&temp_dest, &backup_dest).await?;
-
-    // reader for compressed file
-    let compressed_file = tokio::fs::File::open(&backup_dest).await?;
-    let metadata = compressed_file.metadata().await?;
-    tracing::info!(
-        "compressed to `{}` success, size {}",
-        backup_dest.display(),
-        metadata.st_size().format_size(DECIMAL)
-    );
-    let mut reader = BufReader::new(compressed_file);
-
-    // writer for s3
-    let backup_path = Path::new("/").join(cpsd_f.to_filename());
-    let mut writer = s3_oprator
-        .writer_with(backup_path.to_str().unwrap())
-        .buffer(8 * 1024 * 1024)
-        .await
-        .unwrap();
-
-    // start upload
-    tracing::info!("start uploading...",);
-    match tokio::io::copy(&mut reader, &mut writer).await {
-        Ok(_) => writer.close().await?,
-        Err(_e) => {
-            writer.abort().await?;
-        }
-    }
-
-    tracing::info!("backup to `{}` success", backup_path.display(),);
-
-    // remove old backup
-    let to_remove = find_remove_files(&entries, &b.name, b.keep);
-    if !to_remove.is_empty() {
-        s3_oprator.remove(to_remove.clone()).await?;
-        tracing::info!("removed old backup: {:?}", to_remove);
+    while let Some(res) = task_set.join_next().await {
+        res.unwrap();
     }
 
     Ok(())
 }
 
-fn find_remove_files(entries: &[opendal::Entry], name: &str, keep: usize) -> Vec<String> {
-    // backup_file_list order old -> new
-    let to_remove: Vec<String> = entries
-        .iter()
-        .filter(|x| {
-            x.metadata().mode().is_file()
-                && x.path().starts_with("backup")
-                && x.path().split('-').nth(1).is_some_and(|x| x == name)
-        })
-        .map(|x| x.path())
-        .rev()
-        .skip(keep - 1)
-        .map(|x| x.to_string())
-        .collect();
-    to_remove
+// let backoff = ExponentialBackoffMaker::new(
+//     Duration::from_secs(1),
+//     Duration::from_secs(600),
+//     2.0,
+//     HasherRng::default(),
+// )?
+// .make_backoff();
+
+async fn test(config_path: &str) -> Result<(), BackupError> {
+    // check config file syntax
+    let _config = parse_config(config_path).await.map_err(|e| {
+        error!("❌ read config failed at `{}`: {}", config_path, e);
+        e
+    })?;
+    info!("✅ config file syntax is ok");
+
+    Ok(())
 }
-
-async fn graceful_shutdown() {
-    #[cfg(unix)]
-    let terminate = async {
-        signal::unix::signal(signal::unix::SignalKind::terminate())
-            .expect("failed to install signal handler")
-            .recv()
-            .await;
-        tracing::warn!("signal terminate received");
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    let ctrl_c = async {
-        signal::ctrl_c()
-            .await
-            .expect("failed to install signal handler");
-        tracing::warn!("signal ctrl_c received");
-    };
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
-}
-
-#[cfg(test)]
-mod tests {}

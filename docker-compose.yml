@@ -1,12 +1,17 @@
-version: '3'
-
 services:
   s-backup:
-    image: ghcr.io/koro33/s-backup:latest
+    image: s-backup:latest
     restart: unless-stopped
     environment:
       - TZ=Etc/UTC
     volumes:
-      - /path/to/config.toml:/app/config.toml  # config.toml
-      - /path/to/backup:/backup_path_in_config:ro
-    command: [run, --config, ./config.toml]
+      - ./config.toml:/app/config.toml
+      - ./rclone/:/app/rclone/
+      - ./filter-danmu2ass.txt:/app/filter-danmu2ass.txt
+      - ./danmu2ass:/app/data/danmu2ass
+    command: [run, --config, /app/config.toml, --rclone-config, /app/rclone/rclone.conf]
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
