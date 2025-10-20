@@ -14,4 +14,4 @@ Cargo.lock
 *.pdb
 
 tests/data
-tests/config.toml
+tests/config/

@@ -1,0 +1,34 @@
+# global configuration section
+[global]
+# global cron expression, can be overridden in each backup section
+# format:
+# sec  min   hour   day of month   month   day of week   year
+# "0   30   9,12,15     1,15       May-Aug  Mon,Wed,Fri  2018/2";
+# **sec** field cannot be omitted for now. This is a limitation of the current version cron crate.
+cron = "* 0 3 * * *"
+
+# backup job section, can have multiple
+[[backup]]
+# (optional) override cron expression for this job
+cron = "* 0 */1 * * *"
+# destination locations, can be multiple
+dsts = [
+    "GDrive:/path/to/sync/to/",
+    "Onedrive:/path/to/sync/to/",
+    "OtherDrive:/path/to/sync/to/",
+]
+# (optional) rclone filter options
+filter_options = "--filter-from /path/to/filter.txt"
+# (optional) additional global rclone options
+global_options = "-v --dry-run"
+# name of the backup job, should be unique
+name = "backup_1"
+# source directory to back up
+src = "/path/to/backup"
+
+[[backup]]
+dsts = ["Onedrive:/path/to/sync/to/"]
+name = "backup_2"
+src = "/path/to/backup"
+
+# ......

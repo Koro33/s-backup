@@ -1,29 +1,36 @@
-FROM rust:latest as rust-builder
+FROM rust:1.90.0-alpine AS rust-builder
+
+RUN apk add --no-cache musl-dev
 WORKDIR /build
 
-# Copy Cargo files
 COPY ./Cargo.toml ./
+RUN mkdir ./src && echo 'fn main() { panic!("Dummy Image Called!")}' > ./src/main.rs && \
+    cargo build --release
 
-# Create fake main.rs file in src and build
-RUN mkdir ./src && echo 'fn main() { panic!("Dummy Image Called!")}' > ./src/main.rs
-RUN cargo build --release
-
-# Copy source files over
 RUN rm -rf ./src
 COPY ./src ./src
+RUN touch -a -m ./src/main.rs && \
+    cargo build --release
 
-# The last modified attribute of main.rs needs to be updated manually,
-# otherwise cargo won't rebuild it.
-RUN touch -a -m ./src/main.rs
-RUN cargo build --release
+FROM alpine:latest AS rclone-builder
 
-# Second stage putting the build result into a debian jessie-slim image
-FROM debian:stable-slim
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates zstd && \
-    apt-get clean && \
-    rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
+RUN apk add --no-cache curl unzip
+WORKDIR /build
+
+RUN curl -OfsS "https://downloads.rclone.org/rclone-current-linux-amd64.zip" && \
+    unzip -a "rclone-current-linux-amd64.zip" -d "unzip" && \
+    cd unzip/* && \
+    cp rclone /build
+
+FROM alpine:latest
+RUN apk add --no-cache \
+    ca-certificates \
+    fuse3 \
+    tzdata && \
+    echo "Enable user_allow_other in fuse" && \
+    echo "user_allow_other" >> /etc/fuse.conf
+
 COPY --from=rust-builder /build/target/release/s-backup /app/
-ENV TZ=Etc/UTC
-WORKDIR /app
-ENTRYPOINT ["/app/s-backup"]
+COPY --from=rclone-builder /build/rclone /usr/bin/
 
+ENTRYPOINT ["/app/s-backup"]
