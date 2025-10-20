@@ -6,7 +6,7 @@ cron = "* 0 3 * * *"
 # backup job section, can have multiple
 [[backup]]
 # (optional) override cron expression for this job
-cron = "1/10 * * * * *"
+cron = "* 0 */1 * * *"
 # destination locations, can be multiple
 dsts = [
     "GDrive:/path/to/sync/to/",
