@@ -90,6 +90,7 @@ where
             src: b.src,
             dsts: b.dsts,
             cron: b.cron.unwrap_or_else(|| {
+                // Default cron expression: "* 0 3 * * *" runs at 3 AM every day.
                 config
                     .global
                     .cron

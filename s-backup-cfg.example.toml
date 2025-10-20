@@ -1,6 +1,10 @@
 # global configuration section
 [global]
 # global cron expression, can be overridden in each backup section
+# format:
+# sec  min   hour   day of month   month   day of week   year
+# "0   30   9,12,15     1,15       May-Aug  Mon,Wed,Fri  2018/2";
+# **sec** field cannot be omitted for now. This is a limitation of the current version cron crate.
 cron = "* 0 3 * * *"
 
 # backup job section, can have multiple
