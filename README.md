@@ -1,48 +1,57 @@
-# SelfhostBackup
 
-![GitHub Release](https://img.shields.io/github/v/release/Koro33/s-backup) ![GitHub License](https://img.shields.io/github/license/Koro33/s-backup) ![GitHub Repo stars](https://img.shields.io/github/stars/Koro33/s-backup)
+# S-Backup
 
-Use S3 (or compatible) storage service to backup your selfhosted service configurations.
+![Release](https://img.shields.io/github/v/release/Koro33/s-backup)
+![License](https://img.shields.io/github/license/Koro33/s-backup)
+![Stars](https://img.shields.io/github/stars/Koro33/s-backup)
 
-## Motivation
+---
 
-Some of the cloud storage services(e.g. Backblaze, Cloudflare R2) provided free tier. Our individual users can use it free of charge, to backup small amount of data, e.g. selfhosted service configurations or data. This project aims to make it happen(and easy).
+**S-Backup** is a simple, efficient backup tool for self-hosted service configurations and data, using powerful **Rclone** as backend. It is designed for automation, reliability, and ease of use.
+
+---
+
+## Features
+
+- 📦 Backup to Rclone supported storage
+- 🕒 Schedule backups with cron
+- 🔧 Easy and powerful TOML configuration
+- 🐳 Docker & CLI support
+
+## Configuration
+
+Copy and edit [s-backup-cfg.example.toml](./s-backup-cfg.example.toml)
 
 ## Usage
 
-### docker (recommend)
+### Docker (Recommended)
 
 ```sh
 docker run -d \
-  -v /path/to/config.toml:/app/config.toml \
-  -v /path/to/backup:/backup_path_in_config:ro \
+  -v /path/to/s-backup.toml:/app/s-backup.toml \
+  -v /path/to/rclone/config/dir:/app/rclone/ \
+  -v /path/to/backup:/app/data/backup_path_in_config:ro \
   ghcr.io/koro33/s-backup:latest \
-  run
+  run --config /app/s-backup.toml --rclone-config /app/rclone/rclone.conf
 ```
 
-or docker compose, see [docker-compose.yml](./docker-compose.yml)
+Or with Docker Compose, see [docker-compose.example.yml](./docker-compose.example.yml) for example.
 
-**A config file should be provided**. see [config.example.toml](./config.example.toml)
+**Attention**: You need to mount the host rclone config dir at /config/rclone into the Docker container. Due to the fact that rclone updates tokens inside its config file, and that the update process involves a file rename, you need to mount the whole host rclone config dir, not just the single host rclone config file.
 
-to test the config
+Details see [rclone doc](https://rclone.org/install/#docker)
+
+### CLI
 
 ```sh
-docker run \
-  -v /path/to/config.toml:/app/config.toml \
-  ghcr.io/koro33/s-backup:latest \
-  test
+# Run backup
+s-backup run --config /path/to/s-backup.toml --rclone-config /path/to/rclone.conf
 ```
 
-### Cli
+## Contributing
 
-```sh
-# run according to config
-s-backup run --config /path/to/config.toml
+Contributions, issues, and feature requests are welcome! Feel free to open an issue or pull request.
 
-# test config
-s-backup test --config /path/to/config.toml
-```
+## License
 
-## warning
-
-- **For backblaze(b2) user** since versioning is enabled, the delete opration will not really delete the files. it will create a new file with the same fileanme and set it to hidden. If you really want to delete the old backup(to avoid beyond free tier storage capacity), go backet `Lifecycle Settings`, and set it to `Keep only the last version`. As the docs say, "This rule keeps only the most current version of a file. The previous version of the file is “hidden” for **one day** and then deleted"
+This project is licensed under the [MIT License](./LICENSE).

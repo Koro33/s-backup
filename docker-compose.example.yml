@@ -1,0 +1,17 @@
+services:
+  s-backup:
+    image: ghcr.io/koro33/s-backup:latest
+    restart: unless-stopped
+    environment:
+      - TZ=Etc/UTC
+    volumes:
+      - ./s-backup.toml:/app/s-backup.toml
+      - ./rclone/:/app/rclone/
+      - ./filter.txt:/app/filter.txt
+      - ./data/to/backup:/app/data/to/backup
+    command: [run, --config, /app/s-backup.toml, --rclone-config, /app/rclone/rclone.conf]
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

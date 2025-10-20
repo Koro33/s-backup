@@ -121,7 +121,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_config() {
-        let path = Path::new("./tests/config.toml");
+        let path = Path::new("./tests/config/s-backup.toml");
         let content = fs::read_to_string(path).await.unwrap();
         let config: Config = toml::from_str(&content).unwrap();
         println!("{:#?}", config);

@@ -6,7 +6,6 @@ pub mod utils;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
-// Simple program to greet a person
 #[derive(Parser, Debug)]
 #[command(version, about, long_about = None)]
 pub struct Args {
@@ -19,19 +18,12 @@ pub enum Commands {
     /// Run Backup
     Run {
         /// config file path
-        #[arg(short = 'c', long, default_value = "./config.toml")]
+        #[arg(short = 'c', long, default_value = "./s-backup.toml")]
         config: String,
 
         /// rclone config file path
         #[arg(short = 'r', long)]
         rclone_config: Option<String>,
-    },
-
-    /// Test Config
-    Test {
-        /// config file path
-        #[arg(short, long, default_value = "./config.toml")]
-        config: String,
     },
 }
 

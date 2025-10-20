@@ -23,7 +23,6 @@ async fn main() -> Result<(), BackupError> {
         } => {
             run(config, rclone_config.as_ref()).await?;
         }
-        Commands::Test { config } => test(config).await?,
     }
     Ok(())
 }
@@ -121,25 +120,6 @@ where
     while let Some(res) = task_set.join_next().await {
         res.unwrap();
     }
-
-    Ok(())
-}
-
-// let backoff = ExponentialBackoffMaker::new(
-//     Duration::from_secs(1),
-//     Duration::from_secs(600),
-//     2.0,
-//     HasherRng::default(),
-// )?
-// .make_backoff();
-
-async fn test(config_path: &str) -> Result<(), BackupError> {
-    // check config file syntax
-    let _config = parse_config(config_path).await.map_err(|e| {
-        error!("❌ read config failed at `{}`: {}", config_path, e);
-        e
-    })?;
-    info!("✅ config file syntax is ok");
 
     Ok(())
 }
